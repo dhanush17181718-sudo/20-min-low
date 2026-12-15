@@ -1,0 +1,25 @@
+name: debug-stock
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "NSE symbol, e.g. SWIGGY"
+        default: "SWIGGY"
+      day:
+        description: "Date YYYY-MM-DD"
+        default: "2026-12-11"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install yfinance pandas requests
+      - run: python debug_stock.py
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SYMBOL: ${{ github.event.inputs.symbol }}
+          DAY: ${{ github.event.inputs.day }}
