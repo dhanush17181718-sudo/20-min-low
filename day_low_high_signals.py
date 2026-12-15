@@ -6,7 +6,7 @@ CHAT = os.environ["TELEGRAM_CHAT_ID"]
 SENT_FILE = "sent_signals_dlh.json"
 IST = "Asia/Kolkata"
 FIRST_LOW_AFTER = "09:30"
-SECOND_LOW_AT = "10"
+SECOND_LOW_AT = "10:30"
 WINDOW = 4  # candles = 20 min
 
 INDEX_NAMES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
@@ -27,7 +27,7 @@ FALLBACK = ["RELIANCE","TCS","HDFCBANK","ICICIBANK","INFY","SBIN","BHARTIARTL","
  "OBEROIRLTY","PRESTIGE","AMBUJACEM","ACC","SHREECEM","DALBHARAT","INDUSTOWER","IDEA","YESBANK"]
 
 def get_symbols():
-    # Live F&O list from NSE lot-size file (always up to date), fallback to the list above
+    # Live F&O list from NSE lot-size file, fallback to the list above
     try:
         url = "https://archives.nseindia.com/content/fo/fo_mktlots.csv"
         r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
@@ -140,4 +140,5 @@ def main():
         requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
                       data={"chat_id": CHAT, "text": "\n\n".join(new)})
 
-main()
+if __name__ == "__main__":
+    main()
