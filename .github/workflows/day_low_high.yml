@@ -3,34 +3,36 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "1 = ignore market hours and signal age (for testing)"
+        description: "0 = live (scans every 5 min until 12:10).  1 = quick test, scans once"
         default: "0"
   schedule:
-    # GitHub uses UTC. IST = UTC + 5:30
-    # These two lines run every 5 minutes, Mon-Fri, from 09:33 to 12:03 IST
-    - cron: "3-58/5 4-5 * * 1-5"
-    - cron: "3-33/5 6 * * 1-5"
+    # GitHub uses UTC (IST = UTC + 5:30). Starts the live loop at 09:17 IST,
+    # with a backup start at 09:47 IST. Mon-Fri.
+    - cron: "47 3 * * 1-5"
+    - cron: "17 4 * * 1-5"
 permissions:
   contents: write
 concurrency:
-  group: dlh-signals
+  group: dlh-${{ github.event.inputs.force == '1' && 'test' || 'live' }}
   cancel-in-progress: false
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 190
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install yfinance pandas requests
-      - run: python day_low_high_signals.py
+      - run: python -u day_low_high_signals.py
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FORCE: ${{ github.event.inputs.force }}
-      - run: |
+          LOOP: ${{ github.event.inputs.force == '1' && '0' || '1' }}
+      - if: always()
+        run: |
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
           git add sent_signals_dlh.json
