@@ -1,6 +1,7 @@
 import os, time
 import pandas as pd, requests, yfinance as yf
-from day_low_high_signals import reversal, IST, TOKEN, CHAT, START_TIME, LAST_SIGNAL_TIME
+from day_low_high_signals import (reversal, IST, TOKEN, CHAT, WINDOW_START, WINDOW_END,
+                                  STEP4_WINDOW, STEP6_WINDOW, LAST_SIGNAL_TIME)
 
 SYMBOL = os.environ.get("SYMBOL", "SWIGGY").upper().strip()
 DAY = os.environ.get("DAY", "2026-12-11").strip()
@@ -23,19 +24,23 @@ def trace(d, sign):
     t = d.index.strftime("%H:%M")
     o, h, l, c = d.o.values, d.h.values, d.l.values, d.c.values
     n = len(d)
-    idx = [k for k in range(n) if t[k] == START_TIME]
-    if not idx or idx[0] == 0:
-        return [f"FAIL step 1: no {START_TIME} candle in data"]
-    i = idx[0]
-    if l[i] > l[:i].min():
-        return [f"FAIL step 1: {START_TIME} candle {w} {P(l[i]):.2f} is NOT at the day {w} "
-                f"(earlier day {w} {P(l[:i].min()):.2f})"]
-    log = [f"{t[i]} step 1 OK: at day {w} {P(l[i]):.2f}"]
-    low, stage = l[i], 2
+    anchor = None
+    for k in range(1, n):
+        if WINDOW_START <= t[k] <= WINDOW_END and l[k] <= l[:k].min():
+            anchor = k
+            break
+    if anchor is None:
+        return [f"FAIL step 1: not at the day {w} on any candle from {WINDOW_START} to {WINDOW_END} "
+                f"-> setup cancelled"]
+    log = [f"{t[anchor]} step 1 OK: at day {w} {P(l[anchor]):.2f}"]
+    low, stage, deadline = l[anchor], 2, None
     wait = {2: f"step 2 (new day {w})", 3: "step 3 (reversal candle)",
             4: f"step 4 (close {way} the {w})", 5: "step 5 (reversal candle)",
             6: f"step 6 (close {way} the {w})"}
-    for k in range(i + 1, n):
+    for k in range(anchor + 1, n):
+        if stage in (4, 6) and deadline is not None and k > deadline:
+            return log + [f"{t[k]} FAIL: no close {way} the {w} in time for step {stage} "
+                          f"-> setup cancelled"]
         broke_close = c[k] < low
         new_low = l[k] < low
         if stage == 2:
@@ -44,12 +49,15 @@ def trace(d, sign):
         elif stage == 3:
             if reversal(o, h, l, c, k):
                 stage = 4; log.append(f"{t[k]} step 3 OK: reversal candle")
+                deadline = k + STEP4_WINDOW if STEP4_WINDOW else None
         elif stage == 4:
             if broke_close:
-                stage = 5; log.append(f"{t[k]} step 4 OK: closed {way} {P(low):.2f} (close {P(c[k]):.2f})")
+                stage = 5
+                log.append(f"{t[k]} step 4 OK: closed {way} {P(low):.2f} (close {P(c[k]):.2f})")
         elif stage == 5:
             if reversal(o, h, l, c, k):
                 stage = 6; log.append(f"{t[k]} step 5 OK: reversal candle")
+                deadline = k + STEP6_WINDOW if STEP6_WINDOW else None
         elif stage == 6:
             if broke_close:
                 if t[k] <= LAST_SIGNAL_TIME:
