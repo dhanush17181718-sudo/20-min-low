@@ -6,7 +6,10 @@ CHAT = os.environ["TELEGRAM_CHAT_ID"]
 SENT_FILE = "sent_signals_dlh.json"
 IST = "Asia/Kolkata"
 
-START_TIME = "09:30"          # this candle must be at the day low/high (step 1)
+WINDOW_START = "09:30"        # step 1: stock must be at the day low/high on a candle
+WINDOW_END = "09:40"          #         that starts between these two times
+STEP4_WINDOW = 5              # step 4: close beyond the previous low within this many candles
+STEP6_WINDOW = 5              # step 6: same (set to None for no limit)
 LAST_SIGNAL_TIME = "11:55"    # last signal candle starts 11:55, closes 12:00
 OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
                               # "strict" = opposite colour AND closes beyond previous candle's high/low
@@ -70,34 +73,46 @@ def reversal(o, h, l, c, k):
 
 def find_signal(d):
     """SELL logic (day low). Returns (candle_index, broken_low) or None.
-    BUY side is run on flipped prices, so it uses the same code."""
+    BUY side is run on flipped prices, so it uses the same code.
+    1) at day low on a candle between WINDOW_START and WINDOW_END, else cancelled
+    2) a later candle makes a new day low
+    3) reversal candle (inside bar / engulfing / opposite colour)
+    4) within STEP4_WINDOW candles a candle closes below the previous low, else cancelled
+    5) reversal candle again
+    6) within STEP6_WINDOW candles a candle closes below the previous low -> SIGNAL
+    """
     t = d.index.strftime("%H:%M")
     o, h, l, c = d.o.values, d.h.values, d.l.values, d.c.values
     n = len(d)
-    idx = [k for k in range(n) if t[k] == START_TIME]
-    if not idx or idx[0] == 0:
-        return None
-    i = idx[0]
-    if l[i] > l[:i].min():        # step 1: 9:30 candle must be at the day low
-        return None
-    low = l[i]                    # lowest low so far
-    stage = 2                     # the step we are waiting for
-    for k in range(i + 1, n):
-        broke_close = c[k] < low  # closes below the lowest low before this candle
+    anchor = None
+    for k in range(1, n):                          # step 1
+        if WINDOW_START <= t[k] <= WINDOW_END and l[k] <= l[:k].min():
+            anchor = k
+            break
+    if anchor is None:
+        return None                                # setup cancelled
+    low = l[anchor]                                # lowest low so far
+    stage, deadline = 2, None
+    for k in range(anchor + 1, n):
+        if stage in (4, 6) and deadline is not None and k > deadline:
+            return None                            # too late -> setup cancelled
+        broke_close = c[k] < low                   # closes below the lowest low before this candle
         new_low = l[k] < low
-        if stage == 2:            # step 2: new day low
+        if stage == 2:                             # step 2: new day low
             if new_low:
                 stage = 3
-        elif stage == 3:          # step 3: reversal candle
+        elif stage == 3:                           # step 3: reversal candle
             if reversal(o, h, l, c, k):
                 stage = 4
-        elif stage == 4:          # step 4: breaks previous low and closes below
+                deadline = k + STEP4_WINDOW if STEP4_WINDOW else None
+        elif stage == 4:                           # step 4: close below previous low (in time)
             if broke_close:
                 stage = 5
-        elif stage == 5:          # step 5: reversal candle again
+        elif stage == 5:                           # step 5: reversal candle again
             if reversal(o, h, l, c, k):
                 stage = 6
-        elif stage == 6:          # step 6: closes below previous low -> SIGNAL
+                deadline = k + STEP6_WINDOW if STEP6_WINDOW else None
+        elif stage == 6:                           # step 6: close below previous low -> SIGNAL
             if broke_close:
                 return (k, low) if t[k] <= LAST_SIGNAL_TIME else None
         low = min(low, l[k])
