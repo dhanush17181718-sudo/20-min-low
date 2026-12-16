@@ -7,12 +7,12 @@ SENT_FILE = "sent_signals_dlh.json"
 IST = "Asia/Kolkata"
 
 START_TIME = "09:30"          # this candle must be at the day low/high (step 1)
-LAST_SIGNAL_TIME = "15:25"    # latest candle start time allowed for a signal
+LAST_SIGNAL_TIME = "11:55"    # last signal candle starts 11:55, closes 12:00
 OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
                               # "strict" = opposite colour AND closes beyond previous candle's high/low
 LIVE_FROM = "09:35"           # bot is active between these IST times (Mon-Fri)
-LIVE_TO = "15:35"
-MAX_AGE_MIN = 20              # ignore signals that closed more than 20 min ago
+LIVE_TO = "12:15"             # small buffer because GitHub can run a few minutes late
+MAX_AGE_MIN = 30              # ignore signals that closed more than 30 min ago
 MORNING_PING = True           # send one "Bot live" message on the first run of each trading day
 
 INDEX_NAMES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
@@ -165,7 +165,7 @@ def main():
     if (MORNING_PING and ping_key not in sent
             and any(d.index[-1].strftime("%Y-%m-%d") == today for d in data.values())):
         msg = (f"✅ Day Low/High bot is live. Scanning {len(data)} F&O stocks "
-               f"({SYMBOL_SOURCE}) every 5 min.")
+               f"({SYMBOL_SOURCE}) every 5 min until 12:00.")
         if send_telegram([msg]) == 1:
             sent.append(ping_key)
 
