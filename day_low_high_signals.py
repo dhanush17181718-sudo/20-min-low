@@ -1,3 +1,4 @@
+
 import os, io, json
 import pandas as pd, requests, yfinance as yf
 
@@ -10,6 +11,9 @@ START_TIME = "09:30"          # this candle must be at the day low/high (step 1)
 LAST_SIGNAL_TIME = "15:25"    # latest candle start time allowed for a signal
 OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
                               # "strict" = opposite colour AND closes beyond previous candle's high/low
+LIVE_FROM = "09:35"           # bot is active between these IST times (Mon-Fri)
+LIVE_TO = "15:35"
+MAX_AGE_MIN = 20              # ignore signals that closed more than 20 min ago
 
 INDEX_NAMES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
 SYMBOL_SOURCE = "not loaded"
@@ -125,32 +129,63 @@ def fetch(symbols):
                 pass
     return out
 
+def send_telegram(texts):
+    """Send in chunks. Returns number of texts successfully delivered (in order)."""
+    delivered, buf, cnt = 0, "", 0
+    for tx in texts:
+        if len(buf) + len(tx) > 3500 and buf:
+            r = requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                              data={"chat_id": CHAT, "text": buf})
+            if not r.ok:
+                return delivered
+            delivered += cnt
+            buf, cnt = "", 0
+        buf += tx + "\n\n"
+        cnt += 1
+    if buf:
+        r = requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                          data={"chat_id": CHAT, "text": buf})
+        if r.ok:
+            delivered += cnt
+    return delivered
+
 def main():
+    now = pd.Timestamp.now(tz=IST)
+    force = os.environ.get("FORCE") == "1"
+    hhmm = now.strftime("%H:%M")
+    if not force and (now.weekday() >= 5 or not (LIVE_FROM <= hhmm <= LIVE_TO)):
+        print("Market closed, nothing to do")
+        return
     sent = json.load(open(SENT_FILE)) if os.path.exists(SENT_FILE) else []
     data = fetch(get_symbols())
-    new = []
+    today = now.strftime("%Y-%m-%d")
+    pending = []   # (key, text)
     for sym, d in data.items():
         day = d.index[-1].strftime("%Y-%m-%d")
-        # SELL side (day low)
-        r = find_signal(d)
-        if r:
-            key = f"{day}_{sym}_SELL"
-            if key not in sent:
-                sent.append(key)
-                new.append(f"🔴 SELL {sym[:-3]}\nClosed below low {r[1]:.2f} at {d.index[r[0]].strftime('%H:%M')} (close {d.c.iloc[r[0]]:.2f})")
-        # BUY side (day high): flip prices and reuse the same logic
-        f = pd.DataFrame({"o": -d.o, "h": -d.l, "l": -d.h, "c": -d.c})
-        r = find_signal(f)
-        if r:
-            key = f"{day}_{sym}_BUY"
-            if key not in sent:
-                sent.append(key)
-                new.append(f"🟢 BUY {sym[:-3]}\nClosed above high {-r[1]:.2f} at {d.index[r[0]].strftime('%H:%M')} (close {d.c.iloc[r[0]]:.2f})")
-    json.dump(sent[-2000:], open(SENT_FILE, "w"))
-    print(f"scanned {len(data)} stocks, {len(new)} new signals")
-    if new:
-        requests.post(f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-                      data={"chat_id": CHAT, "text": "\n\n".join(new)})
+        if not force and day != today:      # holiday / stale data
+            continue
+        flip = pd.DataFrame({"o": -d.o, "h": -d.l, "l": -d.h, "c": -d.c})
+        for side in ("SELL", "BUY"):
+            r = find_signal(d if side == "SELL" else flip)
+            if not r:
+                continue
+            k, lvl = r
+            lvl = lvl if side == "SELL" else -lvl
+            ts = d.index[k]
+            age_min = (now - (ts + pd.Timedelta(minutes=5))).total_seconds() / 60
+            if not force and age_min > MAX_AGE_MIN:
+                continue
+            key = f"{day}_{sym}_{side}"
+            if key in sent:
+                continue
+            icon, word = ("🔴", "below low") if side == "SELL" else ("🟢", "above high")
+            pending.append((key, f"{icon} {side} {sym[:-3]}\n"
+                                 f"Closed {word} {lvl:.2f} at {ts.strftime('%H:%M')} "
+                                 f"(close {d.c.iloc[k]:.2f})"))
+    n_ok = send_telegram([t for _, t in pending]) if pending else 0
+    sent += [k for k, _ in pending[:n_ok]]       # mark as sent only if Telegram delivered
+    json.dump(sent[-3000:], open(SENT_FILE, "w"))
+    print(f"scanned {len(data)} stocks, {len(pending)} new signals, {n_ok} delivered")
 
 if __name__ == "__main__":
     main()
