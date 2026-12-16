@@ -5,9 +5,11 @@ TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT = os.environ["TELEGRAM_CHAT_ID"]
 SENT_FILE = "sent_signals_dlh.json"
 IST = "Asia/Kolkata"
-FIRST_LOW_AFTER = "09:30"
-SECOND_LOW_AT = "10:30"
-WINDOW = 4  # candles = 20 min
+
+START_TIME = "09:30"          # this candle must be at the day low/high (step 1)
+LAST_SIGNAL_TIME = "15:25"    # latest candle start time allowed for a signal
+OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
+                              # "strict" = opposite colour AND closes beyond previous candle's high/low
 
 INDEX_NAMES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
 SYMBOL_SOURCE = "not loaded"
@@ -53,49 +55,47 @@ def get_symbols():
     return [s + ".NS" for s in dict.fromkeys(FALLBACK)]
 
 def reversal(o, h, l, c, k):
+    """Reversal candle for the SELL setup: inside bar, bullish engulfing or green candle."""
     p = k - 1
     inside = h[k] <= h[p] and l[k] >= l[p]
     green = c[k] > o[k]
     engulf = green and c[p] < o[p] and c[k] >= o[p] and o[k] <= c[p]
-    close_above = green and c[k] > h[p]
-    return inside or engulf or close_above
+    colour = green and (c[k] > h[p]) if OPPOSITE_COLOUR_MODE == "strict" else green
+    return inside or engulf or colour
 
 def find_signal(d):
-    """Low-side (SELL) logic. Returns (candle_index, break_level) or None."""
+    """SELL logic (day low). Returns (candle_index, broken_low) or None.
+    BUY side is run on flipped prices, so it uses the same code."""
     t = d.index.strftime("%H:%M")
     o, h, l, c = d.o.values, d.h.values, d.l.values, d.c.values
     n = len(d)
-    idx = [i for i in range(n) if t[i] == SECOND_LOW_AT]
+    idx = [k for k in range(n) if t[k] == START_TIME]
     if not idx or idx[0] == 0:
         return None
     i = idx[0]
-    if l[i] >= l[:i].min():
+    if l[i] > l[:i].min():        # step 1: 9:30 candle must be at the day low
         return None
-    if t[int(l[:i].argmin())] < FIRST_LOW_AFTER:
-        return None
-    pivot = l[i]
-    stage, count = 0, 0
-    # stage 0: wait reversal 1 | 1: wait new low (<=4 candles)
-    # stage 2: wait reversal 2 | 3: wait break of low (<=4 candles)
+    low = l[i]                    # lowest low so far
+    stage = 2                     # the step we are waiting for
     for k in range(i + 1, n):
-        if stage in (0, 2):
-            ext = l[k] < pivot
-            if ext:
-                pivot = l[k]
-            if ext and not reversal(o, h, l, c, k):
-                continue
+        broke_close = c[k] < low  # closes below the lowest low before this candle
+        new_low = l[k] < low
+        if stage == 2:            # step 2: new day low
+            if new_low:
+                stage = 3
+        elif stage == 3:          # step 3: reversal candle
             if reversal(o, h, l, c, k):
-                stage += 1
-                count = 0
-        else:
-            count += 1
-            if l[k] < pivot:
-                if stage == 1:
-                    pivot, stage = l[k], 2
-                else:
-                    return k, pivot
-            elif count >= WINDOW:
-                return None
+                stage = 4
+        elif stage == 4:          # step 4: breaks previous low and closes below
+            if broke_close:
+                stage = 5
+        elif stage == 5:          # step 5: reversal candle again
+            if reversal(o, h, l, c, k):
+                stage = 6
+        elif stage == 6:          # step 6: closes below previous low -> SIGNAL
+            if broke_close:
+                return (k, low) if t[k] <= LAST_SIGNAL_TIME else None
+        low = min(low, l[k])
     return None
 
 def fetch(symbols):
@@ -137,7 +137,7 @@ def main():
             key = f"{day}_{sym}_SELL"
             if key not in sent:
                 sent.append(key)
-                new.append(f"🔴 SELL {sym[:-3]}\nBroke low {r[1]:.2f} at {d.index[r[0]].strftime('%H:%M')}")
+                new.append(f"🔴 SELL {sym[:-3]}\nClosed below low {r[1]:.2f} at {d.index[r[0]].strftime('%H:%M')} (close {d.c.iloc[r[0]]:.2f})")
         # BUY side (day high): flip prices and reuse the same logic
         f = pd.DataFrame({"o": -d.o, "h": -d.l, "l": -d.h, "c": -d.c})
         r = find_signal(f)
@@ -145,7 +145,7 @@ def main():
             key = f"{day}_{sym}_BUY"
             if key not in sent:
                 sent.append(key)
-                new.append(f"🟢 BUY {sym[:-3]}\nBroke high {-r[1]:.2f} at {d.index[r[0]].strftime('%H:%M')}")
+                new.append(f"🟢 BUY {sym[:-3]}\nClosed above high {-r[1]:.2f} at {d.index[r[0]].strftime('%H:%M')} (close {d.c.iloc[r[0]]:.2f})")
     json.dump(sent[-2000:], open(SENT_FILE, "w"))
     print(f"scanned {len(data)} stocks, {len(new)} new signals")
     if new:
