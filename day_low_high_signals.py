@@ -1,4 +1,4 @@
-import os, io, json
+import os, io, json, time, traceback
 import pandas as pd, requests, yfinance as yf
 
 TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -11,7 +11,8 @@ LAST_SIGNAL_TIME = "11:55"    # last signal candle starts 11:55, closes 12:00
 OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
                               # "strict" = opposite colour AND closes beyond previous candle's high/low
 LIVE_FROM = "09:35"           # bot is active between these IST times (Mon-Fri)
-LIVE_TO = "12:15"             # small buffer because GitHub can run a few minutes late
+LIVE_TO = "12:15"
+LOOP_UNTIL = "12:10"          # the loop stops after this time
 MAX_AGE_MIN = 30              # ignore signals that closed more than 30 min ago
 MORNING_PING = True           # send one "Bot live" message on the first run of each trading day
 
@@ -150,20 +151,24 @@ def send_telegram(texts):
     return delivered
 
 def main():
+    """One scan. Returns 'closed', 'holiday' or 'ok'."""
     now = pd.Timestamp.now(tz=IST)
     force = os.environ.get("FORCE") == "1"
     hhmm = now.strftime("%H:%M")
     if not force and (now.weekday() >= 5 or not (LIVE_FROM <= hhmm <= LIVE_TO)):
-        print("Market closed, nothing to do")
-        return
+        print(f"{hhmm} Market closed, nothing to do")
+        return "closed"
     sent = json.load(open(SENT_FILE)) if os.path.exists(SENT_FILE) else []
     data = fetch(get_symbols())
     today = now.strftime("%Y-%m-%d")
+    have_today = any(d.index[-1].strftime("%Y-%m-%d") == today for d in data.values())
+    if not force and not have_today and hhmm >= "09:50":
+        print(f"{hhmm} No candles for today (market holiday?)")
+        return "holiday"
 
-    # one "bot is live" message per trading day (only if today's candles exist)
+    # one "bot is live" message per trading day
     ping_key = f"{today}_PING"
-    if (MORNING_PING and ping_key not in sent
-            and any(d.index[-1].strftime("%Y-%m-%d") == today for d in data.values())):
+    if MORNING_PING and ping_key not in sent and have_today:
         msg = (f"✅ Day Low/High bot is live. Scanning {len(data)} F&O stocks "
                f"({SYMBOL_SOURCE}) every 5 min until 12:00.")
         if send_telegram([msg]) == 1:
@@ -172,7 +177,7 @@ def main():
     pending = []   # (key, text)
     for sym, d in data.items():
         day = d.index[-1].strftime("%Y-%m-%d")
-        if not force and day != today:      # holiday / stale data
+        if not force and day != today:      # stale data
             continue
         flip = pd.DataFrame({"o": -d.o, "h": -d.l, "l": -d.h, "c": -d.c})
         for side in ("SELL", "BUY"):
@@ -195,7 +200,35 @@ def main():
     n_ok = send_telegram([t for _, t in pending]) if pending else 0
     sent += [k for k, _ in pending[:n_ok]]       # mark as sent only if Telegram delivered
     json.dump(sent[-3000:], open(SENT_FILE, "w"))
-    print(f"scanned {len(data)} stocks, {len(pending)} new signals, {n_ok} delivered")
+    print(f"{hhmm} scanned {len(data)} stocks, {len(pending)} new signals, {n_ok} delivered")
+    return "ok"
+
+def run_loop():
+    """Scan every 5 minutes (at :03, :08, :13 ...) until LOOP_UNTIL."""
+    while True:
+        now = pd.Timestamp.now(tz=IST)
+        if now.weekday() >= 5 or now.strftime("%H:%M") > LOOP_UNTIL:
+            print("Outside trading window, stopping")
+            break
+        status = "error"
+        try:
+            status = main()
+        except Exception:
+            traceback.print_exc()
+        if status == "holiday":
+            break
+        now = pd.Timestamp.now(tz=IST)
+        nxt = now.floor("5min") + pd.Timedelta(minutes=3)
+        if nxt <= now:
+            nxt += pd.Timedelta(minutes=5)
+        if nxt.strftime("%H:%M") > LOOP_UNTIL:
+            print("Last scan done, stopping")
+            break
+        print("sleeping until", nxt.strftime("%H:%M:%S"), flush=True)
+        time.sleep(max(5, (nxt - now).total_seconds()))
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("LOOP") == "1":
+        run_loop()
+    else:
+        main()
