@@ -6,7 +6,10 @@ on:
         description: "1 = ignore market hours and signal age (for testing)"
         default: "0"
   schedule:
-    - cron: "*/10 4-10 * * 1-5"   # backup trigger, UTC
+    # GitHub uses UTC. IST = UTC + 5:30
+    # These two lines run every 5 minutes, Mon-Fri, from 09:33 to 12:03 IST
+    - cron: "3-58/5 4-5 * * 1-5"
+    - cron: "3-33/5 6 * * 1-5"
 permissions:
   contents: write
 concurrency:
