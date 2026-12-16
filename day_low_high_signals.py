@@ -1,4 +1,3 @@
-
 import os, io, json
 import pandas as pd, requests, yfinance as yf
 
@@ -14,6 +13,7 @@ OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
 LIVE_FROM = "09:35"           # bot is active between these IST times (Mon-Fri)
 LIVE_TO = "15:35"
 MAX_AGE_MIN = 20              # ignore signals that closed more than 20 min ago
+MORNING_PING = True           # send one "Bot live" message on the first run of each trading day
 
 INDEX_NAMES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
 SYMBOL_SOURCE = "not loaded"
@@ -159,6 +159,16 @@ def main():
     sent = json.load(open(SENT_FILE)) if os.path.exists(SENT_FILE) else []
     data = fetch(get_symbols())
     today = now.strftime("%Y-%m-%d")
+
+    # one "bot is live" message per trading day (only if today's candles exist)
+    ping_key = f"{today}_PING"
+    if (MORNING_PING and ping_key not in sent
+            and any(d.index[-1].strftime("%Y-%m-%d") == today for d in data.values())):
+        msg = (f"✅ Day Low/High bot is live. Scanning {len(data)} F&O stocks "
+               f"({SYMBOL_SOURCE}) every 5 min.")
+        if send_telegram([msg]) == 1:
+            sent.append(ping_key)
+
     pending = []   # (key, text)
     for sym, d in data.items():
         day = d.index[-1].strftime("%Y-%m-%d")
