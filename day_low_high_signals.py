@@ -8,8 +8,10 @@ IST = "Asia/Kolkata"
 
 WINDOW_START = "09:30"        # step 1: stock must be at the day low/high on a candle
 WINDOW_END = "09:40"          #         that starts between these two times
-STEP4_WINDOW = 5              # step 4: close beyond the previous low within this many candles
+STEP4_WINDOW = 5              # step 4: break the previous low within this many candles
 STEP6_WINDOW = 5              # step 6: same (set to None for no limit)
+BREAK_BY = "wick"             # steps 4 and 6: "wick" = low/high is broken by the wick or close
+                              #                "close" = the candle must CLOSE beyond it
 LAST_SIGNAL_TIME = "11:55"    # last signal candle starts 11:55, closes 12:00
 OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
                               # "strict" = opposite colour AND closes beyond previous candle's high/low
@@ -77,9 +79,9 @@ def find_signal(d):
     1) at day low on a candle between WINDOW_START and WINDOW_END, else cancelled
     2) a later candle makes a new day low
     3) reversal candle (inside bar / engulfing / opposite colour)
-    4) within STEP4_WINDOW candles a candle closes below the previous low, else cancelled
+    4) within STEP4_WINDOW candles a candle breaks the previous low (wick or close), else cancelled
     5) reversal candle again
-    6) within STEP6_WINDOW candles a candle closes below the previous low -> SIGNAL
+    6) within STEP6_WINDOW candles a candle breaks the previous low (wick or close) -> SIGNAL
     """
     t = d.index.strftime("%H:%M")
     o, h, l, c = d.o.values, d.h.values, d.l.values, d.c.values
@@ -96,7 +98,8 @@ def find_signal(d):
     for k in range(anchor + 1, n):
         if stage in (4, 6) and deadline is not None and k > deadline:
             return None                            # too late -> setup cancelled
-        broke_close = c[k] < low                   # closes below the lowest low before this candle
+        # breakdown: wick below the previous low, or (close mode) a close below it
+        broke = (l[k] < low) if BREAK_BY == "wick" else (c[k] < low)
         new_low = l[k] < low
         if stage == 2:                             # step 2: new day low
             if new_low:
@@ -105,15 +108,15 @@ def find_signal(d):
             if reversal(o, h, l, c, k):
                 stage = 4
                 deadline = k + STEP4_WINDOW if STEP4_WINDOW else None
-        elif stage == 4:                           # step 4: close below previous low (in time)
-            if broke_close:
+        elif stage == 4:                           # step 4: break previous low (in time)
+            if broke:
                 stage = 5
         elif stage == 5:                           # step 5: reversal candle again
             if reversal(o, h, l, c, k):
                 stage = 6
                 deadline = k + STEP6_WINDOW if STEP6_WINDOW else None
-        elif stage == 6:                           # step 6: close below previous low -> SIGNAL
-            if broke_close:
+        elif stage == 6:                           # step 6: break previous low -> SIGNAL
+            if broke:
                 return (k, low) if t[k] <= LAST_SIGNAL_TIME else None
         low = min(low, l[k])
     return None
@@ -189,6 +192,7 @@ def main():
         if send_telegram([msg]) == 1:
             sent.append(ping_key)
 
+    verb = "Broke" if BREAK_BY == "wick" else "Closed"
     pending = []   # (key, text)
     for sym, d in data.items():
         day = d.index[-1].strftime("%Y-%m-%d")
@@ -210,7 +214,7 @@ def main():
                 continue
             icon, word = ("🔴", "below low") if side == "SELL" else ("🟢", "above high")
             pending.append((key, f"{icon} {side} {sym[:-3]}\n"
-                                 f"Closed {word} {lvl:.2f} at {ts.strftime('%H:%M')} "
+                                 f"{verb} {word} {lvl:.2f} at {ts.strftime('%H:%M')} "
                                  f"(close {d.c.iloc[k]:.2f})"))
     n_ok = send_telegram([t for _, t in pending]) if pending else 0
     sent += [k for k, _ in pending[:n_ok]]       # mark as sent only if Telegram delivered
