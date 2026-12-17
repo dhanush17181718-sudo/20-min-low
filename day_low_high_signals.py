@@ -8,10 +8,10 @@ IST = "Asia/Kolkata"
 
 WINDOW_START = "09:30"        # step 1: stock must be at the day low/high on a candle
 WINDOW_END = "09:40"          #         that starts between these two times
-STEP4_WINDOW = 5              # step 4: break the previous low within this many candles
-STEP6_WINDOW = 5              # step 6: same (set to None for no limit)
-BREAK_BY = "wick"             # steps 4 and 6: "wick" = low/high is broken by the wick or close
-                              #                "close" = the candle must CLOSE beyond it
+CYCLES = 3                    # cycles needed: (reversal candle -> break of previous low/high)
+BREAK_WINDOW = 5              # candles allowed for each break after its reversal candle (None = no limit)
+BREAK_BY = "wick"             # "wick" = low/high is broken by the wick or close
+                              # "close" = the candle must CLOSE beyond it
 LAST_SIGNAL_TIME = "11:55"    # last signal candle starts 11:55, closes 12:00
 OPPOSITE_COLOUR_MODE = "any"  # "any" = any opposite colour candle
                               # "strict" = opposite colour AND closes beyond previous candle's high/low
@@ -78,10 +78,10 @@ def find_signal(d):
     BUY side is run on flipped prices, so it uses the same code.
     1) at day low on a candle between WINDOW_START and WINDOW_END, else cancelled
     2) a later candle makes a new day low
-    3) reversal candle (inside bar / engulfing / opposite colour)
-    4) within STEP4_WINDOW candles a candle breaks the previous low (wick or close), else cancelled
-    5) reversal candle again
-    6) within STEP6_WINDOW candles a candle breaks the previous low (wick or close) -> SIGNAL
+    3) repeat CYCLES times:  reversal candle (inside bar / engulfing / opposite colour)
+                             then, within BREAK_WINDOW candles, a break of the previous low
+                             (too late -> setup cancelled)
+       the break of the last cycle is the SIGNAL
     """
     t = d.index.strftime("%H:%M")
     o, h, l, c = d.o.values, d.h.values, d.l.values, d.c.values
@@ -94,30 +94,26 @@ def find_signal(d):
     if anchor is None:
         return None                                # setup cancelled
     low = l[anchor]                                # lowest low so far
-    stage, deadline = 2, None
+    waiting = "new_low"                            # then "reversal", then "break"
+    cycles_done, deadline = 0, None
     for k in range(anchor + 1, n):
-        if stage in (4, 6) and deadline is not None and k > deadline:
+        if waiting == "break" and deadline is not None and k > deadline:
             return None                            # too late -> setup cancelled
         # breakdown: wick below the previous low, or (close mode) a close below it
         broke = (l[k] < low) if BREAK_BY == "wick" else (c[k] < low)
-        new_low = l[k] < low
-        if stage == 2:                             # step 2: new day low
-            if new_low:
-                stage = 3
-        elif stage == 3:                           # step 3: reversal candle
+        if waiting == "new_low":                   # step 2: new day low
+            if l[k] < low:
+                waiting = "reversal"
+        elif waiting == "reversal":                # reversal candle
             if reversal(o, h, l, c, k):
-                stage = 4
-                deadline = k + STEP4_WINDOW if STEP4_WINDOW else None
-        elif stage == 4:                           # step 4: break previous low (in time)
+                waiting = "break"
+                deadline = k + BREAK_WINDOW if BREAK_WINDOW else None
+        elif waiting == "break":                   # break of the previous low
             if broke:
-                stage = 5
-        elif stage == 5:                           # step 5: reversal candle again
-            if reversal(o, h, l, c, k):
-                stage = 6
-                deadline = k + STEP6_WINDOW if STEP6_WINDOW else None
-        elif stage == 6:                           # step 6: break previous low -> SIGNAL
-            if broke:
-                return (k, low) if t[k] <= LAST_SIGNAL_TIME else None
+                cycles_done += 1
+                if cycles_done >= CYCLES:          # last cycle -> SIGNAL
+                    return (k, low) if t[k] <= LAST_SIGNAL_TIME else None
+                waiting = "reversal"
         low = min(low, l[k])
     return None
 
@@ -188,7 +184,7 @@ def main():
     ping_key = f"{today}_PING"
     if MORNING_PING and ping_key not in sent and have_today:
         msg = (f"✅ Day Low/High bot is live. Scanning {len(data)} F&O stocks "
-               f"({SYMBOL_SOURCE}) every 5 min until 12:00.")
+               f"({SYMBOL_SOURCE}) every 5 min until 12:00. Signal after {CYCLES} cycles.")
         if send_telegram([msg]) == 1:
             sent.append(ping_key)
 
@@ -215,7 +211,7 @@ def main():
             icon, word = ("🔴", "below low") if side == "SELL" else ("🟢", "above high")
             pending.append((key, f"{icon} {side} {sym[:-3]}\n"
                                  f"{verb} {word} {lvl:.2f} at {ts.strftime('%H:%M')} "
-                                 f"(close {d.c.iloc[k]:.2f})"))
+                                 f"(close {d.c.iloc[k]:.2f}) - {CYCLES} cycles done"))
     n_ok = send_telegram([t for _, t in pending]) if pending else 0
     sent += [k for k, _ in pending[:n_ok]]       # mark as sent only if Telegram delivered
     json.dump(sent[-3000:], open(SENT_FILE, "w"))
