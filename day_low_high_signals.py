@@ -8,7 +8,7 @@ IST = "Asia/Kolkata"
 
 WINDOW_START = "09:30"        # step 1: stock must be at the day low/high on a candle
 WINDOW_END = "09:40"          #         that starts between these two times
-CYCLES = 3                    # cycles needed: (reversal candle -> break of previous low/high)
+CYCLES = 2                    # cycles needed: (reversal candle -> break of previous low/high)
 BREAK_WINDOW = 5              # candles allowed for each break after its reversal candle (None = no limit)
 BREAK_BY = "wick"             # "wick" = low/high is broken by the wick or close
                               # "close" = the candle must CLOSE beyond it
